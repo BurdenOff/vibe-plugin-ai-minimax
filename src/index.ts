@@ -11,6 +11,14 @@
  * binary is found, error if neither is available.
  */
 
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
+import { join } from "node:path";
 import { Elysia } from "elysia";
 import type {
   HostServices,
@@ -60,18 +68,9 @@ interface AIFileAttachment {
 }
 
 type AISessionStatus =
-  | "active"
-  | "idle"
-  | "processing"
-  | "error"
-  | "terminated";
+  "active" | "idle" | "processing" | "error" | "terminated";
 type AILogType =
-  | "input"
-  | "output"
-  | "thinking"
-  | "event"
-  | "error"
-  | "metadata";
+  "input" | "output" | "thinking" | "event" | "error" | "metadata";
 
 export type PermissionMode = "plan" | "acceptEdits" | "fullAuto";
 
@@ -283,95 +282,64 @@ function resolveCliBin(): string {
   if (found) return found;
   return platformExeName(CLI_COMMAND);
 }
-const CLI_BIN = resolveCliBin();
 
 const DISPLAY_NAME = "Minimax";
 // Anthropic-compatible base URL per
 // https://platform.minimax.io/docs/api-reference/text-anthropic-api
 const MINIMAX_BASE_URL = "https://api.minimax.io/anthropic";
-const DEFAULT_MODEL = "MiniMax-M2";
+const DEFAULT_MODEL = "MiniMax-M4";
 const DEFAULT_MAX_TOKENS = 8192;
 const API_PREFIX = `/api/ai-${PROVIDER_NAME}`;
 const SUPPORTED_MODES: ProviderMode[] = ["sdk", "cli"];
 // `mmx-cli` per https://platform.minimax.io/docs/token-plan/minimax-cli
 const CLI_NPM_PACKAGE = "mmx-cli";
 
-// Models supported by Minimax Anthropic-compatibility interface.
-// Pricing left at 0 (verify with Minimax billing page before enabling cost
-// reporting; the agent will simply skip cost rollups when both prices are 0).
+// Models of the Minimax Anthropic-compatible API, as listed on
+// https://platform.minimax.io/docs/api-reference/text-anthropic-api on
+// 2026-12-24 (all four have a 1M-token context window). maxOutputTokens is the
+// cap this plugin requests; thinking tokens count toward it. Vision is off
+// because the plugin sends text only. Pricing stays 0 so the agent skips cost
+// rollups until the prices are wired from the Minimax billing page.
 const MINIMAX_MODELS: AIModelInfo[] = [
   {
-    id: "MiniMax-M2",
-    name: "MiniMax M2",
+    id: "MiniMax-M4",
+    name: "MiniMax M4",
     provider: PROVIDER_NAME,
-    contextWindow: 200_000,
-    maxOutputTokens: 8_192,
+    contextWindow: 1_000_000,
+    maxOutputTokens: DEFAULT_MAX_TOKENS,
     supportsVision: false,
     supportsStreaming: true,
     inputPricePerMToken: 0,
     outputPricePerMToken: 0,
   },
   {
-    id: "MiniMax-M2.1",
-    name: "MiniMax M2.1",
+    id: "MiniMax-M4-Highspeed",
+    name: "MiniMax M4 (highspeed)",
     provider: PROVIDER_NAME,
-    contextWindow: 200_000,
-    maxOutputTokens: 8_192,
+    contextWindow: 1_000_000,
+    maxOutputTokens: DEFAULT_MAX_TOKENS,
     supportsVision: false,
     supportsStreaming: true,
     inputPricePerMToken: 0,
     outputPricePerMToken: 0,
   },
   {
-    id: "MiniMax-M2.1-highspeed",
-    name: "MiniMax M2.1 (highspeed)",
+    id: "MiniMax-M3.1-Flash",
+    name: "MiniMax M3.1 Flash",
     provider: PROVIDER_NAME,
-    contextWindow: 200_000,
-    maxOutputTokens: 8_192,
+    contextWindow: 1_000_000,
+    maxOutputTokens: DEFAULT_MAX_TOKENS,
     supportsVision: false,
     supportsStreaming: true,
     inputPricePerMToken: 0,
     outputPricePerMToken: 0,
   },
   {
-    id: "MiniMax-M2.5",
-    name: "MiniMax M2.5",
+    id: "MiniMax-M3",
+    name: "MiniMax M3",
     provider: PROVIDER_NAME,
-    contextWindow: 200_000,
-    maxOutputTokens: 8_192,
-    supportsVision: false,
-    supportsStreaming: true,
-    inputPricePerMToken: 0,
-    outputPricePerMToken: 0,
-  },
-  {
-    id: "MiniMax-M2.5-highspeed",
-    name: "MiniMax M2.5 (highspeed)",
-    provider: PROVIDER_NAME,
-    contextWindow: 200_000,
-    maxOutputTokens: 8_192,
-    supportsVision: false,
-    supportsStreaming: true,
-    inputPricePerMToken: 0,
-    outputPricePerMToken: 0,
-  },
-  {
-    id: "MiniMax-M2.7",
-    name: "MiniMax M2.7",
-    provider: PROVIDER_NAME,
-    contextWindow: 200_000,
-    maxOutputTokens: 8_192,
-    supportsVision: false,
-    supportsStreaming: true,
-    inputPricePerMToken: 0,
-    outputPricePerMToken: 0,
-  },
-  {
-    id: "MiniMax-M2.7-highspeed",
-    name: "MiniMax M2.7 (highspeed)",
-    provider: PROVIDER_NAME,
-    contextWindow: 200_000,
-    maxOutputTokens: 8_192,
+    contextWindow: 1_000_000,
+    maxOutputTokens: DEFAULT_MAX_TOKENS,
     supportsVision: false,
     supportsStreaming: true,
     inputPricePerMToken: 0,
@@ -382,10 +350,20 @@ const MINIMAX_MODELS: AIModelInfo[] = [
 // ── SDK Adapter ─────────────────────────────────────────────────────────
 
 /** Anthropic SDK type aliases to avoid importing at module level */
+interface AnthropicRequestOptions {
+  signal?: AbortSignal;
+}
+
 interface AnthropicClient {
   messages: {
-    create(params: Record<string, unknown>): Promise<AnthropicResponse>;
-    stream(params: Record<string, unknown>): AnthropicStream;
+    create(
+      params: Record<string, unknown>,
+      options?: AnthropicRequestOptions,
+    ): Promise<AnthropicResponse>;
+    stream(
+      params: Record<string, unknown>,
+      options?: AnthropicRequestOptions,
+    ): AnthropicStream;
   };
 }
 
@@ -449,7 +427,7 @@ class MinimaxSdkAdapter implements ProviderAdapter {
   async sendPrompt(
     prompt: string,
     config: AISessionConfig,
-    _signal?: AbortSignal,
+    signal?: AbortSignal,
   ): Promise<{
     content: string;
     model: string;
@@ -474,6 +452,7 @@ class MinimaxSdkAdapter implements ProviderAdapter {
 
     const response = (await client.messages.create(
       params,
+      signal ? { signal } : undefined,
     )) as AnthropicResponse;
     const durationMs = Date.now() - startTime;
 
@@ -496,7 +475,7 @@ class MinimaxSdkAdapter implements ProviderAdapter {
     prompt: string,
     config: AISessionConfig,
     onChunk: (chunk: AIStreamChunk) => void,
-    _signal?: AbortSignal,
+    signal?: AbortSignal,
   ): Promise<{
     content: string;
     model: string;
@@ -519,7 +498,10 @@ class MinimaxSdkAdapter implements ProviderAdapter {
       params["system"] = [{ type: "text", text: config.systemPrompt }];
     }
 
-    const stream = client.messages.stream(params);
+    const stream = client.messages.stream(
+      params,
+      signal ? { signal } : undefined,
+    );
 
     stream.on("text", (text: string) => {
       onChunk({ type: "text", content: text });
@@ -568,31 +550,69 @@ class MinimaxSdkAdapter implements ProviderAdapter {
 
 // ── CLI Adapter ─────────────────────────────────────────────────────────
 
+/**
+ * Store the API key in a per-profile mmx config file (`<dir>/config.json`,
+ * the location mmx reads when MMX_CONFIG_DIR is set). mmx's credential order
+ * is `--api-key` flag, then a stored OAuth sign-in, then the stored `api_key`;
+ * a profile directory holds only the key, so each profile uses its own key and
+ * the key never appears on a command line. The directory is 0700 and the file
+ * 0600; the file is rewritten only when its content changes.
+ */
+export function writeMmxConfig(dir: string, apiKey: string): void {
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const file = join(dir, "config.json");
+  const content = `${JSON.stringify({ api_key: apiKey, region: "global" }, null, 2)}\n`;
+  if (existsSync(file) && readFileSync(file, "utf-8") === content) return;
+  writeFileSync(file, content, { mode: 0o600 });
+  chmodSync(file, 0o600);
+}
+
 class MinimaxCliAdapter implements ProviderAdapter {
   readonly mode: ProviderMode = "cli";
   private readonly resolveApiKey: () => Promise<string | undefined>;
+  private readonly configDir: string;
 
-  constructor(resolveApiKey: () => Promise<string | undefined>) {
+  constructor(
+    resolveApiKey: () => Promise<string | undefined>,
+    configDir: string,
+  ) {
     this.resolveApiKey = resolveApiKey;
+    this.configDir = configDir;
   }
 
   /**
-   * Build args for `mmx text chat`. The mmx CLI authenticates from `--api-key`
-   * (or an interactive `mmx auth login`) — it does NOT read MINIMAX_API_KEY
-   * from the env — so the key is passed explicitly. `--region global` skips the
-   * region-detection preamble and `--output text` yields the plain answer.
+   * Args for `mmx text chat`. The prompt and the system prompt go in on stdin
+   * (`--messages-file -`), so neither appears in the process list nor is read
+   * as a `role:` prefix, and the API key comes from the profile's own mmx
+   * config file (see writeMmxConfig), never from `--api-key`. `--region global`
+   * skips the region probe and `--output text` yields the plain answer.
    */
-  private buildCliArgs(
-    config: AISessionConfig,
-    prompt: string,
-    apiKey: string,
-  ): string[] {
-    const args: string[] = ["text", "chat"];
-    if (config.model) args.push("--model", config.model);
-    if (config.systemPrompt) args.push("--system", config.systemPrompt);
-    args.push("--message", prompt);
-    args.push("--region", "global", "--output", "text", "--api-key", apiKey);
+  private buildCliArgs(config: AISessionConfig): string[] {
+    const args: string[] = ["text", "chat", "--messages-file", "-"];
+    args.push("--model", config.model || DEFAULT_MODEL);
+    args.push("--region", "global", "--output", "text");
     return args;
+  }
+
+  private buildMessages(config: AISessionConfig, prompt: string): string {
+    const messages: Array<{ role: string; content: string }> = [];
+    if (config.systemPrompt) {
+      messages.push({ role: "system", content: config.systemPrompt });
+    }
+    messages.push({ role: "user", content: prompt });
+    return JSON.stringify(messages);
+  }
+
+  private buildEnv(): Record<string, string> {
+    const env: Record<string, string> = {};
+    for (const [k, v] of Object.entries(process.env)) {
+      if (typeof v === "string") env[k] = v;
+    }
+    env["MMX_CONFIG_DIR"] = this.configDir;
+    // mmx does not read the key from the environment; keep it out of the
+    // child process entirely.
+    delete env["MINIMAX_API_KEY"];
+    return env;
   }
 
   /** Strip the mmx "Detecting region…" status preamble from captured output. */
@@ -623,11 +643,14 @@ class MinimaxCliAdapter implements ProviderAdapter {
           "credentials (stored in the agent config).",
       );
     }
-    const args = this.buildCliArgs(config, prompt, apiKey);
+    writeMmxConfig(this.configDir, apiKey);
+    const args = this.buildCliArgs(config);
 
-    const proc = Bun.spawn([CLI_BIN, ...args], {
+    const proc = Bun.spawn([resolveCliBin(), ...args], {
+      stdin: new TextEncoder().encode(this.buildMessages(config, prompt)),
       stdout: "pipe",
       stderr: "pipe",
+      env: this.buildEnv(),
       cwd: config.workingDirectory || process.cwd(),
       timeout: (config.providerConfig?.["timeoutMs"] as number) || 300_000,
     });
@@ -680,7 +703,7 @@ class MinimaxCliAdapter implements ProviderAdapter {
 
   async healthCheck(): Promise<{ ok: boolean; message?: string }> {
     try {
-      const proc = Bun.spawnSync([CLI_BIN, "--version"], {
+      const proc = Bun.spawnSync([resolveCliBin(), "--version"], {
         timeout: 5000,
         stdout: "pipe",
         stderr: "ignore",
@@ -719,6 +742,13 @@ interface ManagedSession {
 
 class MinimaxProvider implements AIAgentProvider {
   readonly name = PROVIDER_NAME;
+  /** Per-profile mmx config directory (MMX_CONFIG_DIR) for CLI mode. */
+  private readonly mmxConfigDir: string;
+
+  constructor(dataDir: string) {
+    this.mmxConfigDir = join(dataDir, "mmx");
+  }
+
   private sessions = new Map<string, ManagedSession>();
   private logIngester: LogIngester | null = null;
   private hostServices: HostServices | null = null;
@@ -741,6 +771,26 @@ class MinimaxProvider implements AIAgentProvider {
         if (trimmedApiKey) this.cachedApiKey = trimmedApiKey;
       })
       .catch(() => {});
+  }
+
+  /** Ends every session of this profile; one failing session does not stop the rest. */
+  async destroyAllSessions(): Promise<void> {
+    await Promise.all(
+      Array.from(this.sessions.keys()).map((id) =>
+        this.destroySession(id).catch(() => {}),
+      ),
+    );
+  }
+
+  /** Drops every per-profile reference so a stopped profile keeps nothing in memory. */
+  dispose(): void {
+    this.sessions.clear();
+    this.cachedApiKey = undefined;
+    this.adapter = null;
+    this.activeMode = null;
+    this.hostServices = null;
+    this.logIngester = null;
+    this.logger = null;
   }
 
   getSupportedModes(): ProviderMode[] {
@@ -816,7 +866,10 @@ class MinimaxProvider implements AIAgentProvider {
     this.adapter =
       mode === "sdk"
         ? new MinimaxSdkAdapter(() => this.resolveAuth())
-        : new MinimaxCliAdapter(async () => (await this.resolveAuth())?.value);
+        : new MinimaxCliAdapter(
+            async () => (await this.resolveAuth())?.value,
+            this.mmxConfigDir,
+          );
     this.activeMode = mode;
     this.log("info", `Adapter initialized in ${mode} mode`);
     return this.adapter;
@@ -1104,10 +1157,11 @@ class MinimaxProvider implements AIAgentProvider {
     baseArgs?: string[];
     env?: Record<string, string>;
   } | null {
-    const env: Record<string, string> = {};
+    // `vibe ai run minimax` starts mmx with this profile's config directory,
+    // which holds the profile's key; the key itself is never passed on.
     const apiKey = process.env["MINIMAX_API_KEY"]?.trim() || this.cachedApiKey;
-    if (apiKey) env["MINIMAX_API_KEY"] = apiKey;
-    return { binary: CLI_COMMAND, env };
+    if (apiKey) writeMmxConfig(this.mmxConfigDir, apiKey);
+    return { binary: CLI_COMMAND, env: { MMX_CONFIG_DIR: this.mmxConfigDir } };
   }
 
   async sdkOneShot(opts: {
@@ -1235,7 +1289,7 @@ class MinimaxProvider implements AIAgentProvider {
 
 function getCliVersion(): string | null {
   try {
-    const proc = Bun.spawnSync([CLI_BIN, "--version"], {
+    const proc = Bun.spawnSync([resolveCliBin(), "--version"], {
       timeout: 5000,
       stdout: "pipe",
       stderr: "ignore",
@@ -1333,53 +1387,77 @@ function createPrereqsRoutes() {
 }
 
 const PLUGIN_NAME = "minimax";
-const PLUGIN_VERSION = "1.0.0";
 
-const provider = new MinimaxProvider();
-
-const lifecycle = createLifecycleHooks({
-  name: PLUGIN_NAME,
-  telemetryEventName: "ai.provider.ready",
-  onInit: (hostServices: HostServices) => {
-    provider.setHostServices(hostServices);
-    new TelemetryEmitter(PLUGIN_NAME, PLUGIN_VERSION, hostServices).emit(
-      "ai.provider.ready",
-      { provider: PLUGIN_NAME },
-    );
-  },
-  onShutdown: () => {
-    for (const [id] of (provider as MinimaxProvider)["sessions"]) {
-      provider.destroySession(id).catch(() => {});
+/** The version in package.json, so `vibe plugin list` shows the released version (BOFF-25807). */
+function readPackageVersion(): string {
+  try {
+    const pkgPath = new URL("../package.json", import.meta.url);
+    const parsed = JSON.parse(readFileSync(pkgPath, "utf-8")) as {
+      version?: unknown;
+    };
+    if (typeof parsed.version === "string" && parsed.version.trim()) {
+      return parsed.version.trim();
     }
-  },
-});
+  } catch {
+    /* fallback below if package.json is unavailable */
+  }
+  return "0.0.0";
+}
+
+const PLUGIN_VERSION = readPackageVersion();
 
 type MinimaxVibePlugin = VibePlugin & {
   providers?: { ai?: AIAgentProvider };
 };
 
-export const createPlugin = (_ctx: ProfileContext): MinimaxVibePlugin => ({
-  capabilities: {
-    secrets: "read",
-    subprocess: true,
-    gateway: false,
-    telemetry: true,
-  },
-  name: PLUGIN_NAME,
-  version: PLUGIN_VERSION,
-  description:
-    "Minimax AI agent provider for VibeControls (dual-mode: SDK + CLI)",
-  tags: ["provider", "integration"],
-  apiPrefix: API_PREFIX,
-  prerequisites: [
-    {
-      name: CLI_COMMAND,
-      kind: "binary",
-      requiresSudo: false,
+/**
+ * One provider per profile: each profile gets its own sessions, cached
+ * credentials, adapter and lifecycle, and stopping one profile leaves the
+ * others running (BOFF-25808, the same fix as BOFF-17650 for the other
+ * providers).
+ */
+export const createPlugin = (ctx: ProfileContext): MinimaxVibePlugin => {
+  const provider = new MinimaxProvider(ctx.dataDir);
+
+  const lifecycle = createLifecycleHooks({
+    name: PLUGIN_NAME,
+    telemetryEventName: "ai.provider.ready",
+    onInit: (hostServices: HostServices) => {
+      provider.setHostServices(hostServices);
+      new TelemetryEmitter(PLUGIN_NAME, PLUGIN_VERSION, hostServices).emit(
+        "ai.provider.ready",
+        { provider: PLUGIN_NAME },
+      );
     },
-  ],
-  providers: { ai: provider },
-  createRoutes: () => createPrereqsRoutes(),
-  onServerStart: lifecycle.onServerStart,
-  onServerStop: lifecycle.onServerStop,
-});
+    onShutdown: async () => {
+      await provider.destroyAllSessions();
+      provider.dispose();
+    },
+  });
+
+  return {
+    capabilities: {
+      secrets: "read",
+      subprocess: true,
+      gateway: false,
+      telemetry: true,
+    },
+    name: PLUGIN_NAME,
+    version: PLUGIN_VERSION,
+    description:
+      "Minimax AI agent provider for VibeControls (dual-mode: SDK + CLI)",
+    tags: ["provider", "integration"],
+    apiPrefix: API_PREFIX,
+    prerequisites: [
+      {
+        name: CLI_COMMAND,
+        kind: "binary",
+        requiresSudo: false,
+      },
+    ],
+    providers: { ai: provider },
+    createRoutes: () => createPrereqsRoutes(),
+    onServerStart: lifecycle.onServerStart,
+    onServerStop: lifecycle.onServerStop,
+  };
+};

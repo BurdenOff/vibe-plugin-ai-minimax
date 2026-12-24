@@ -12,7 +12,7 @@ mock.module("@anthropic-ai/sdk", () => {
       create: mock(() =>
         Promise.resolve({
           content: [{ type: "text", text: "Hello from Minimax" }],
-          model: "MiniMax-M2",
+          model: "MiniMax-M4",
           usage: { input_tokens: 10, output_tokens: 20 },
         }),
       ),
@@ -30,7 +30,7 @@ mock.module("@anthropic-ai/sdk", () => {
           finalMessage: mock(() =>
             Promise.resolve({
               content: [{ type: "text", text: "streamed text" }],
-              model: "MiniMax-M2",
+              model: "MiniMax-M4",
               usage: { input_tokens: 5, output_tokens: 15 },
             }),
           ),
@@ -42,7 +42,11 @@ mock.module("@anthropic-ai/sdk", () => {
 });
 
 const { createPlugin } = await import("../index.js");
-const vibePlugin = createPlugin({ name: "test", dataDir: "/tmp" });
+const { mkdtempSync } = await import("node:fs");
+const { tmpdir } = await import("node:os");
+const { join } = await import("node:path");
+const dataDir = mkdtempSync(join(tmpdir(), "vibe-minimax-test-"));
+const vibePlugin = createPlugin({ name: "test", dataDir });
 
 // Extract the provider from the plugin
 const provider = vibePlugin.providers!.ai!;
@@ -51,7 +55,7 @@ describe("MinimaxProvider", () => {
   const sessionConfig = {
     name: "test-session",
     agentType: "minimax",
-    model: "MiniMax-M2",
+    model: "MiniMax-M4",
     maxTokens: 4096,
   };
 
@@ -105,12 +109,14 @@ describe("MinimaxProvider", () => {
   describe("configureSession", () => {
     it("updates session config", async () => {
       const session = await provider.createSession(sessionConfig);
-      await provider.configureSession(session.id, { model: "MiniMax-M2.7" });
+      await provider.configureSession(session.id, {
+        model: "MiniMax-M3.1-Flash",
+      });
 
       // Verify by listing sessions
       const sessions = await provider.listSessions();
       const updated = sessions.find((s) => s.id === session.id);
-      expect(updated?.config.model).toBe("MiniMax-M2.7");
+      expect(updated?.config.model).toBe("MiniMax-M3.1-Flash");
     });
 
     it("throws for non-existent session", async () => {
@@ -182,7 +188,7 @@ describe("MinimaxProvider", () => {
       const response = await provider.sendPrompt(session.id, "What is 2+2?");
 
       expect(response.content).toBe("Hello from Minimax");
-      expect(response.model).toBe("MiniMax-M2");
+      expect(response.model).toBe("MiniMax-M4");
       expect(response.inputTokens).toBe(10);
       expect(response.outputTokens).toBe(20);
       expect(response.durationMs).toBeGreaterThanOrEqual(0);
@@ -307,13 +313,15 @@ describe("MinimaxProvider", () => {
     it("returns available Minimax models", async () => {
       const models = await provider.listModels!();
 
-      expect(models.length).toBeGreaterThanOrEqual(3);
+      expect(models.map((m) => m.id)).toEqual([
+        "MiniMax-M4",
+        "MiniMax-M4-Highspeed",
+        "MiniMax-M3.1-Flash",
+        "MiniMax-M3",
+      ]);
       expect(models.every((m) => m.provider === "minimax")).toBe(true);
-
-      const m2 = models.find((m) => m.id === "MiniMax-M2");
-      expect(m2).toBeDefined();
-      expect(m2!.supportsStreaming).toBe(true);
-      expect(m2!.contextWindow).toBe(200_000);
+      expect(models.every((m) => m.supportsStreaming)).toBe(true);
+      expect(models.every((m) => m.contextWindow === 1_000_000)).toBe(true);
     });
 
     it("returns a copy (not the internal array)", async () => {
@@ -361,6 +369,51 @@ describe("MinimaxProvider", () => {
           { filename: "f.txt", mimeType: "text/plain", content: "x", size: 1 },
         ]),
       ).rejects.toThrow("not found");
+    });
+  });
+  describe("streamPrompt (SDK)", () => {
+    it("streams text then done and records usage", async () => {
+      const session = await provider.createSession({
+        ...sessionConfig,
+        systemPrompt: "Be brief.",
+      });
+      const chunks: { type: string; content: string }[] = [];
+      const result = await provider.streamPrompt!(
+        session.id,
+        "Hi",
+        [{ id: "c1", type: "selection", content: "ctx" }],
+        (c) => chunks.push(c),
+      );
+      expect(result.content).toBe("streamed text");
+      expect(chunks.at(-1)?.type).toBe("done");
+      const stats = await provider.getUsageStats(session.id);
+      expect(stats.inputTokens).toBe(5);
+      expect(stats.outputTokens).toBe(15);
+    });
+  });
+
+  describe("one-shot and launch spec", () => {
+    it("answers a one-shot prompt through the SDK", async () => {
+      const out = await provider.sdkOneShot({ prompt: "ping" });
+      expect(out.text).toBe("Hello from Minimax");
+    });
+
+    it("starts mmx with the profile's config directory, not the key", () => {
+      expect(provider.getCliLaunchSpec()).toEqual({
+        binary: "mmx",
+        env: { MMX_CONFIG_DIR: join(dataDir, "mmx") },
+      });
+    });
+  });
+
+  describe("health without a key", () => {
+    it("explains how to set the key", async () => {
+      delete process.env["MINIMAX_API_KEY"];
+      const fresh = createPlugin({ name: "nokey", dataDir }).providers!.ai!;
+      fresh.setMode!("sdk");
+      const health = await fresh.healthCheck();
+      expect(health.ok).toBe(false);
+      expect(health.message).toContain("MINIMAX_API_KEY");
     });
   });
 });
