@@ -24,6 +24,17 @@ AI **providers** implement the `AIProvider` contract from `@vibecontrols/vibe-pl
 
 This package is a **provider** registered against the `@vibecontrols/vibe-plugin-ai` meta plugin. Install the meta plugin first; this provider plugs into it.
 
+## Configure
+
+| Mode          | What you need                                                                                                                                                                                   |
+| ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| SDK (default) | `MINIMAX_API_KEY` in the agent config (per profile) or the environment. The plugin calls the Minimax Anthropic-compatible API (`https://api.minimax.io/anthropic`) through `@anthropic-ai/sdk`. |
+| CLI           | The same key plus the `mmx` command from the `mmx-cli` npm package (the prerequisite route installs it with `bun install -g mmx-cli`).                                                          |
+
+Models: `MiniMax-M4` (default), `MiniMax-M4-Highspeed`, `MiniMax-M3.1-Flash` and `MiniMax-M3`, the models Minimax lists for its Anthropic-compatible API.
+
+In CLI mode the key never appears on a command line: the plugin writes it to a private mmx config file in the profile's data folder (`<profile data>/mmx/config.json`, readable only by you) and starts `mmx` with `MMX_CONFIG_DIR` pointing there. The prompt goes to `mmx` on standard input. Each agent profile keeps its own key, sessions and settings.
+
 ## Upstream
 
 - **MiniMax** — <https://www.minimax.io/>
@@ -31,8 +42,8 @@ This package is a **provider** registered against the `@vibecontrols/vibe-plugin
 ## More
 
 - npm: <https://www.npmjs.com/package/@vibecontrols/vibe-plugin-ai-minimax>
-- Source: <https://github.com/algoshred/vibe-plugin-ai-minimax>
-- Plugin contract / SDK: <https://github.com/algoshred/vibecontrols-plugin-sdk>
+- Source: <https://github.com/BurdenOff/vibe-plugin-ai-minimax>
+- Plugin contract / SDK: <https://github.com/BurdenOff/vibecontrols-plugin-sdk>
 - Plugin catalogue: <https://vibecontrols.com/plugins/ai-minimax>
 
 <!-- VIBECONTROLS_OSS_BODY_END -->
@@ -47,8 +58,8 @@ This package is a **provider** registered against the `@vibecontrols/vibe-plugin
 
 - Website: <https://vibecontrols.com>
 - Documentation: <https://docs.vibecontrols.com>
-- Plugin SDK: <https://github.com/algoshred/vibecontrols-plugin-sdk>
-- All plugins: <https://github.com/algoshred?q=vibe-plugin-&type=all>
+- Plugin SDK: <https://github.com/BurdenOff/vibecontrols-plugin-sdk>
+- All plugins: <https://github.com/BurdenOff?q=vibe-plugin-&type=all>
 
 ## Credits
 
